@@ -61,6 +61,20 @@ def set_signature(email_address, text):
     return save_signatures(signatures)
 
 
+def remove_signature(email_address):
+    """Delete one account's signature (used when the account is removed).
+
+    Returns True on success. Removing an account must not leave its
+    signature behind, or a re-added account would inherit stale text.
+    """
+    email_address = (email_address or "").strip().lower()
+    if not email_address:
+        return False
+    signatures = load_signatures()
+    signatures.pop(email_address, None)
+    return save_signatures(signatures)
+
+
 def append_signature(body, signature):
     """Append a signature to a message body, once, Outlook-style.
 
