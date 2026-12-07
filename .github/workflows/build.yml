@@ -28,7 +28,7 @@ jobs:
 
       # Gate: every .py file must compile. This must pass.
       - name: Compile check
-        run: python3 -m py_compile main.py mailcore.py accounts.py logger.py themes.py rules.py signatures.py contacts.py tests/test_mailcore.py tests/test_themes.py tests/test_features.py
+        run: python3 -m py_compile main.py mailcore.py accounts.py logger.py themes.py rules.py signatures.py contacts.py tests/test_mailcore.py tests/test_themes.py tests/test_features.py tests/test_accounts.py
 
       - name: Headless mail-logic tests
         run: python3 -m unittest discover -s tests -v
