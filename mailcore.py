@@ -1,4 +1,4 @@
-"""Smail mail core — stdlib-only IMAP / SMTP. Version 0.2.0.
+"""Smail mail core — stdlib-only IMAP / SMTP. Version 0.3.0.
 
 No GUI imports here, so this module can be imported and tested headless.
 No network calls except to the two mail servers in PRESETS.
@@ -23,7 +23,7 @@ from email.utils import parsedate_to_datetime
 
 from logger import error, info
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 # Server presets — verified Dec 7, 2026 from Google / Apple docs.
 PRESETS = {
@@ -163,8 +163,11 @@ def find_folder(folders, wanted):
 
     Falls back to `wanted` itself when no match exists (the caller may
     then create it). Also matches a trailing segment, so "Sent" finds
-    "[Gmail]/Sent".
+    "[Gmail]/Sent". The wanted name is stripped first, so a stray
+    space in a folder name can never create a folder with a leading
+    space in it.
     """
+    wanted = (wanted or "").strip()
     wanted_lower = wanted.lower()
     for folder in folders or []:
         if folder.lower() == wanted_lower:
