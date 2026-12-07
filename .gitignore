@@ -1,0 +1,19 @@
+# Smail — never commit credentials, accounts, or logs.
+.smail/
+accounts.json
+*.log
+logs/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+dist/
+build/
+*.spec
+.venv/
+venv/
+# User themes live in ~/.smail/themes/ — outside the repo, so they can
+# never be committed. The .smail/ line above also covers any local
+# copy. Converted JPG backgrounds are cached in ~/.smail/themes/.cache/
+# (also outside the repo, never committed).
+.smail/themes/.cache/
