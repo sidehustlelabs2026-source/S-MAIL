@@ -1,4 +1,4 @@
-"""Headless tests for Smail 0.2.0 features — no Tkinter, no real login.
+"""Headless tests for Smail 0.3.0 features — no Tkinter, no real login.
 
 Covers: search/sort over loaded messages, flag/move/archive/unread
 counts with a mocked IMAP connection, send with Cc/Bcc/attachments,
