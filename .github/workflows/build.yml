@@ -1,0 +1,38 @@
+name: Smail build
+
+# Repo: Smail — "Mail client for High Sierra."
+# Public repo. Noah creates the repo himself; this workflow is committed
+# with the code and runs on push / pull request.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "10.13"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Gate: every .py file must compile. This must pass.
+      - name: Compile check
+        run: python3 -m py_compile main.py mailcore.py accounts.py logger.py themes.py rules.py signatures.py contacts.py tests/test_mailcore.py tests/test_themes.py tests/test_features.py
+
+      - name: Headless mail-logic tests
+        run: python3 -m unittest discover -s tests -v
+
+      # Packaging is best-effort: if PyInstaller is unavailable in the
+      # runner, this step may fail without failing the whole workflow.
+      # The compile check above is the gate, not this step.
+      - name: Attempt PyInstaller build (best effort)
+        continue-on-error: true
+        run: |
+          python3 -m pip install pyinstaller || exit 0
+          pyinstaller --onefile --windowed --name Smail main.py || echo "PyInstaller build did not complete; compile check above is the gate."
