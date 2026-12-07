@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smail 0.2.0 — Outlook-style mail client for macOS High Sierra 10.13.6.
+"""Smail 0.3.0 — Outlook-style mail client for macOS High Sierra 10.13.6.
 
 Python 3.12, stdlib only (tkinter, imaplib, smtplib, email).
 Gmail + iCloud, authenticated with app-specific / app passwords only —
@@ -13,14 +13,14 @@ move to folder, delete (to Trash), archive; draft saving; signatures
 per account; basic rules/filters; unread counts per folder; keyboard
 shortcuts; colour + photo-background themes.
 
-Deliberately NOT in v0.1/v0.2: Exchange / Microsoft 365 calendar,
-tasks and contacts sync; HTML mail rendering (plain text only);
-full-bleed photo backgrounds behind the panes (stock Tkinter panes
-are opaque — the theme photo is a banner strip instead). See README.
+v0.3.0: accounts can be added, removed, and have their app password
+replaced from inside the app (File → Accounts…); Preferences works
+on macOS instead of sitting greyed out; account settings live in
+one place, ~/.smail/accounts.json, with passwords in the macOS
+Keychain. See README and NOTES.md.
 
 Run:  python3 main.py
 """
-import atexit
 import os
 import platform
 import subprocess
@@ -30,13 +30,14 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import accounts
 import contacts
+import logger
 import mailcore
 import rules
 import signatures
 import themes
-from logger import BUILD, error, info
+from logger import error, info
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 # Shortcuts: Control on Linux/Windows, Command on macOS (Tk maps the
 # Command key as the "Command" modifier). Both are bound where possible.
@@ -232,11 +233,17 @@ class ComposeWindow(tk.Toplevel):
         to, cc, bcc = collected
         subject = self.subject_entry.get().strip()
         body = self._body_with_signature()
+        password = accounts.get_password(self.account["email"])
+        if not password:
+            self.status.config(
+                text="Error: no app password stored for this account. "
+                     "Open File → Accounts… and set one.")
+            return
         self.status.config(text="Sending…")
         self.update_idletasks()
         ok = mailcore.send_mail(
             self.account["provider"], self.account["email"],
-            self.account["password"], to, subject, body,
+            password, to, subject, body,
             reply_to=self.reply_to, cc=cc, bcc=bcc,
             attachments=self.attachments)
         if ok:
@@ -367,6 +374,144 @@ class AddAccountDialog(tk.Toplevel):
                      "See ~/Documents/Smail/logs/smail.log")
 
 
+class AccountsDialog(tk.Toplevel):
+    """Manage accounts: add, remove, or replace an app password.
+
+    This is the fix for the v0.2.0 defect where an account could not
+    be removed at all. Remove deletes the account from every store
+    (accounts.json, Keychain, signature) through
+    accounts.remove_account(), so a relaunch shows an empty list.
+    """
+
+    def __init__(self, parent, on_saved, on_removed):
+        super().__init__(parent)
+        self.parent_app = parent
+        self.on_saved = on_saved
+        self.on_removed = on_removed
+        self.title("Accounts — Smail")
+        self.geometry("520x360")
+
+        ttk.Label(self, text="Accounts").pack(anchor="w", padx=10, pady=(10, 0))
+        self.listbox = tk.Listbox(self)
+        self.listbox.pack(fill="both", expand=True, padx=10, pady=6)
+        self.status = ttk.Label(self, text="")
+        self.status.pack(anchor="w", padx=10)
+
+        row = ttk.Frame(self)
+        row.pack(fill="x", padx=10, pady=(0, 10))
+        ttk.Button(row, text="Add…",
+                   command=self.add_account).pack(side="left")
+        ttk.Button(row, text="Remove",
+                   command=self.remove_selected).pack(side="left", padx=6)
+        ttk.Button(row, text="Change Password…",
+                   command=self.change_password).pack(side="left")
+        ttk.Button(row, text="Close",
+                   command=self.destroy).pack(side="right")
+        self._refresh_list()
+
+    def _refresh_list(self):
+        self.accounts = accounts.load_accounts()
+        self.listbox.delete(0, "end")
+        for acc in self.accounts:
+            stored = "password stored" if acc.get("has_password") else "no password stored"
+            self.listbox.insert(
+                "end",
+                f"{acc['email']} ({mailcore.PRESETS[acc['provider']]['label']}) — {stored}")
+
+    def _selected_email(self):
+        sel = self.listbox.curselection()
+        if not sel or sel[0] >= len(self.accounts):
+            self.status.config(text="Select an account first.")
+            return None
+        return self.accounts[sel[0]]["email"]
+
+    def add_account(self):
+        AddAccountDialog(self, self._on_added)
+
+    def _on_added(self):
+        self._refresh_list()
+        self.on_saved()
+
+    def remove_selected(self):
+        email = self._selected_email()
+        if email is None:
+            return
+        if not messagebox.askyesno(
+                "Remove account",
+                f"Remove {email} from Smail?\n\n"
+                "This deletes the account, its stored app password, "
+                "and its signature from this Mac. Your mail stays on "
+                "the server; nothing is deleted from Gmail or iCloud."):
+            return
+        if accounts.remove_account(email):
+            self.status.config(text=f"Removed {email}.")
+            info("account removed from dialog", account=email)
+            self._refresh_list()
+            self.on_removed(email)
+        else:
+            self.status.config(
+                text="Error: that account could not be removed. "
+                     "See ~/Documents/Smail/logs/smail.log")
+
+    def change_password(self):
+        email = self._selected_email()
+        if email is None:
+            return
+        ChangePasswordDialog(self, email, self._refresh_list)
+
+
+class ChangePasswordDialog(tk.Toplevel):
+    """Replace one account's stored app password, in place.
+
+    The account itself is untouched. The new password goes to the
+    Keychain on macOS (or the accounts file fallback elsewhere) via
+    accounts.set_password(). Hit Refresh in the main window after
+    saving to check the new password connects.
+    """
+
+    def __init__(self, parent, email, on_saved):
+        super().__init__(parent)
+        self.email = email
+        self.on_saved = on_saved
+        self.title("Change App Password — Smail")
+        self.geometry("480x260")
+        ttk.Label(self, text=f"Account: {email}").pack(
+            anchor="w", padx=10, pady=(10, 0))
+        ttk.Label(
+            self,
+            text="Use an APP password, never your main password.\n"
+                 "Gmail app passwords are 16 characters; iCloud "
+                 "app-specific passwords are 16 characters.",
+            wraplength=440, justify="left").pack(anchor="w", padx=10, pady=8)
+        ttk.Label(self, text="New app password:").pack(
+            anchor="w", padx=10, pady=(8, 0))
+        self.pw_entry = ttk.Entry(self, width=50, show="•")
+        self.pw_entry.pack(fill="x", padx=10)
+        self.status = ttk.Label(self, text="")
+        self.status.pack(anchor="w", padx=10, pady=6)
+        ttk.Button(self, text="Save Password",
+                   command=self.save).pack(anchor="w", padx=10, pady=8)
+        self.pw_entry.focus_set()
+
+    def save(self):
+        password = self.pw_entry.get()
+        if len(password) < 8:
+            self.status.config(
+                text="Error: the app password looks too short. "
+                     "Gmail and iCloud app passwords are 16 characters.")
+            return
+        if accounts.set_password(self.email, password):
+            self.status.config(
+                text="Password saved. Hit Refresh in the main window "
+                     "to check it connects.")
+            self.on_saved()
+            self.after(900, self.destroy)
+        else:
+            self.status.config(
+                text="Error: password could not be saved. "
+                     "See ~/Documents/Smail/logs/smail.log")
+
+
 class SimpleListDialog(tk.Toplevel):
     """A small list dialog used by Contacts / Rules / Signatures."""
 
@@ -415,6 +560,15 @@ class SmailApp(tk.Tk):
         self._build_ui()
         self._apply_theme()
         self._bind_shortcuts()
+        # macOS puts a Preferences item in the app menu. It stays
+        # greyed out unless the app answers tk::mac::ShowPreferences.
+        # v0.2.0 never answered it, so Preferences did nothing. This
+        # wires it; off macOS the command simply never fires.
+        try:
+            self.createcommand("tk::mac::ShowPreferences",
+                               self.open_preferences)
+        except Exception:
+            pass
         self._refresh_account_list()
         if self.current_account:
             self.refresh()
@@ -502,6 +656,10 @@ class SmailApp(tk.Tk):
         file_menu.add_command(label="New Mail", command=self.new_mail)
         file_menu.add_command(label="Refresh", command=self.refresh)
         file_menu.add_command(label="Add Account…", command=self.add_account)
+        file_menu.add_command(label="Accounts…",
+                              command=self.open_accounts_dialog)
+        file_menu.add_command(label="Preferences…",
+                              command=self.open_preferences)
         file_menu.add_separator()
         file_menu.add_command(label="Quit", command=self.destroy)
         menubar.add_cascade(label="File", menu=file_menu)
@@ -780,11 +938,19 @@ class SmailApp(tk.Tk):
         if not self.current_account:
             self.status.config(text="Add an account first (Add Account button).")
             return None
+        password = accounts.get_password(self.current_account["email"])
+        if not password:
+            self.status.config(
+                text="Error: no app password stored for this account. "
+                     "Open File → Accounts… and set one.")
+            error("imap connect refused: no stored password",
+                  account=self.current_account["email"])
+            return None
         try:
             return mailcore.connect_imap(
                 self.current_account["provider"],
                 self.current_account["email"],
-                self.current_account["password"])
+                password)
         except Exception as exc:  # noqa: BLE001
             error("imap connect failed", error_type=type(exc).__name__)
             self.status.config(
@@ -1162,6 +1328,93 @@ class SmailApp(tk.Tk):
         self._refresh_account_list()
         self.refresh()
 
+    def open_accounts_dialog(self):
+        AccountsDialog(self, self._on_account_saved,
+                       self._on_account_removed)
+
+    def _on_account_removed(self, email):
+        """Reload after an account is removed from the Accounts dialog.
+
+        If the removed account was the current one, clear the panes
+        and pick the next account (or none). The removed account
+        never comes back on relaunch: remove_account() already
+        deleted it from every store.
+        """
+        self.accounts = accounts.load_accounts()
+        if self.current_account and self.current_account["email"] == email:
+            self.current_account = self.accounts[0] if self.accounts else None
+            self.current_folder = "INBOX"
+            self.messages = []
+            self.displayed_messages = []
+            self.selected_uid = None
+            self.msg_list.delete(0, "end")
+            self.folder_list.delete(0, "end")
+            self.reading.config(state="normal")
+            self.reading.delete("1.0", "end")
+            self.reading.config(state="disabled")
+        self._refresh_account_list()
+        if self.current_account:
+            self.refresh()
+        else:
+            self.status.config(text="No account yet — click Add Account.")
+
+    def open_preferences(self):
+        """Preferences window. Always reachable, never greyed out.
+
+        On macOS this is also the app-menu Preferences item
+        (wired in __init__ via tk::mac::ShowPreferences).
+        """
+        win = tk.Toplevel(self)
+        win.title("Preferences — Smail")
+        win.geometry("560x400")
+        ttk.Label(win, text="Smail " + VERSION).pack(
+            anchor="w", padx=12, pady=(10, 0))
+        ttk.Label(win, text="Where Smail keeps things on this Mac:",
+                  wraplength=520, justify="left").pack(
+                      anchor="w", padx=12, pady=(8, 0))
+        ttk.Label(win, text=(
+            f"Accounts: {accounts.ACCOUNTS_FILE}\n"
+            "Passwords: macOS Keychain (service “S-mail”)\n"
+            f"Log: {logger.LOG_FILE}\n"
+            f"Settings: {themes.SETTINGS_FILE}"),
+            wraplength=520, justify="left").pack(anchor="w", padx=12)
+        ttk.Label(win, text="Theme:").pack(anchor="w", padx=12, pady=(10, 0))
+        theme_box = ttk.Combobox(win, textvariable=self.theme_var,
+                                 values=sorted(themes.list_themes()),
+                                 state="readonly")
+        theme_box.pack(fill="x", padx=12)
+        theme_box.bind("<<ComboboxSelected>>",
+                       lambda _e: self.set_theme(self.theme_var.get()))
+        row = ttk.Frame(win)
+        row.pack(fill="x", padx=12, pady=12)
+        ttk.Button(row, text="Accounts…",
+                   command=lambda: (win.destroy(),
+                                    self.open_accounts_dialog())).pack(side="left")
+        ttk.Button(row, text="Open Log Folder",
+                   command=self.open_log_folder).pack(side="left", padx=6)
+        ttk.Button(row, text="Close",
+                   command=win.destroy).pack(side="right")
+
+    def open_log_folder(self):
+        """Open ~/Documents/Smail/logs/ in Finder (macOS)."""
+        folder = logger.LOG_DIR
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            system = platform.system()
+            if system == "Darwin":
+                subprocess.Popen(["open", str(folder)])
+            elif system == "Windows":
+                os.startfile(str(folder))  # noqa: S606
+            else:
+                subprocess.Popen(["xdg-open", str(folder)])
+            self.status.config(text=f"Log folder: {folder}")
+        except Exception as exc:  # noqa: BLE001
+            error("open log folder failed",
+                  error_type=type(exc).__name__)
+            self.status.config(
+                text=f"Error: could not open {folder}. "
+                     "Open it in Finder yourself.")
+
     # -- Contacts / signatures / rules -----------------------------------
     def add_sender_to_contacts(self):
         msg = self._selected_message()
@@ -1305,14 +1558,21 @@ class SmailApp(tk.Tk):
 
 
 def main():
-    info("startup", version=VERSION, build=BUILD)
+    logger.install_excepthook()
+    logger.startup()
     try:
         app = SmailApp()
     except Exception as exc:  # noqa: BLE001
         error("startup failed", error_type=type(exc).__name__)
+        logger.shutdown(ok=False, error_type=type(exc).__name__)
         raise
-    atexit.register(lambda: info("shutdown", version=VERSION))
-    app.mainloop()
+    try:
+        app.mainloop()
+    except Exception as exc:  # noqa: BLE001
+        error("main loop failed", error_type=type(exc).__name__)
+        logger.shutdown(ok=False, error_type=type(exc).__name__)
+        raise
+    logger.shutdown(ok=True)
 
 
 if __name__ == "__main__":
