@@ -3,6 +3,11 @@ name: Smail build
 # Repo: Smail — "Mail client for High Sierra."
 # Public repo. Noah creates the repo himself; this workflow is committed
 # with the code and runs on push / pull request.
+#
+# Deliverable: Smail.dmg — a disk image holding Smail.app, built for
+# Intel Macs back to macOS 10.13 (High Sierra). The DMG is uploaded as a
+# workflow artifact on every run, so Noah can download it from the
+# Actions tab without a release.
 
 on:
   push:
@@ -28,11 +33,25 @@ jobs:
       - name: Headless mail-logic tests
         run: python3 -m unittest discover -s tests -v
 
-      # Packaging is best-effort: if PyInstaller is unavailable in the
-      # runner, this step may fail without failing the whole workflow.
-      # The compile check above is the gate, not this step.
-      - name: Attempt PyInstaller build (best effort)
-        continue-on-error: true
+      # Packaging: PyInstaller builds a universal2 .app (Intel + Apple
+      # Silicon slices) so the same app runs on Noah's 2011 Intel Air.
+      # --onedir, not --onefile: a .app bundle is what goes in the DMG.
+      - name: PyInstaller build
         run: |
-          python3 -m pip install pyinstaller || exit 0
-          pyinstaller --onefile --windowed --name Smail main.py || echo "PyInstaller build did not complete; compile check above is the gate."
+          python3 -m pip install pyinstaller
+          pyinstaller --onedir --windowed --name Smail --target-arch universal2 main.py
+          ls -la dist/
+          ls -la dist/Smail.app/Contents/MacOS/
+
+      # DMG: hdiutil packs the .app into Smail.dmg.
+      - name: Build DMG
+        run: |
+          hdiutil create -volname Smail -srcfolder dist/Smail.app -ov -format UDZO Smail.dmg
+          ls -lh Smail.dmg
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: Smail-DMG
+          path: Smail.dmg
+          if-no-files-found: error
